@@ -1,14 +1,15 @@
 import json, os, re, subprocess, time, urllib.request
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin
 
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
+SAMPLE = "sample-2"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
-LABELS = [("ticket", "🎟️"), ("injur", "🩹"), ("team news", "📋"), ("rescheduled", "📅")]
+LABELS = [("ticket", "🎟️"), ("injur", "🩹"), ("fitness", "🩹"), ("team news", "📋"), ("rescheduled", "📅")]
 
 def load(url):
     return subprocess.run(
@@ -17,15 +18,39 @@ def load(url):
          "--dump-dom", url],
         capture_output=True, text=True, timeout=120).stdout
 
-class Meta(HTMLParser):
+def tidy(text):
+    return " ".join(text.split()).casefold()
+
+class Page(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.data = {}
+        self.meta = {}
+        self.images = []
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        key = a.get("property") or a.get("name")
-        if tag == "meta" and key and a.get("content"):
-            self.data[key] = a["content"]
+        if tag == "meta" and a.get("property") and a.get("content"):
+            self.meta[a["property"]] = a["content"]
+        if tag == "img":
+            self.images.append(a)
+
+def picture(page, title):
+    links = []
+    for image in page.images:
+        if tidy(image.get("alt") or "") == tidy(title):
+            source = image.get("srcset") or image.get("src") or ""
+            links += re.findall(r"https://\S+?\.(?:webp|png|jpe?g|gif)", source)
+    wide = [link for link in links if "1200x675" in link]
+    return (wide or links or [None])[0]
+
+def first_line(html):
+    start = html.find("<h1")
+    if start < 0:
+        return None
+    for para in re.findall(r"<p[ >].*?</p>", html[start:], re.S):
+        text = " ".join(unescape(re.sub(r"<[^>]+>", " ", para)).split())
+        if len(text) > 60 and "cookie" not in text.lower():
+            return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
+    return None
 
 def send(payload):
     payload["username"] = "SAFC News"
@@ -37,49 +62,41 @@ def send(payload):
 def post(path):
     url = SITE + path
     try:
-        meta = Meta()
-        meta.feed(load(url))
+        html = load(url)
+        page = Page()
+        page.feed(html)
         slug = path.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
-        title = meta.data.get("og:title", slug).replace(" - Sunderland AFC", "")
-        words = title.lower()
-        emoji = next((e for w, e in LABELS if w in words), "🔴⚪")
+        title = page.meta.get("og:title", slug).replace(" - Sunderland AFC", "")
+        emoji = next((e for w, e in LABELS if w in title.lower()), "🔴⚪")
         card = {"title": f"{emoji} {title}"[:256], "url": url, "color": 0xEB172B}
-        summary = meta.data.get("og:description", "")
-        if summary and not summary.startswith("The Official website"):
-            card["description"] = summary[:200]
-        image = meta.data.get("og:image")
+        summary = first_line(html)
+        if summary:
+            card["description"] = summary
+        image = picture(page, title)
         if image:
-            card["image"] = {"url": urljoin(url, image)}
+            card["image"] = {"url": image}
         send({"embeds": [card]})
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
 
 def save(seen):
-    paths = [p for p in seen if p != "cards"]
-    SEEN.write_text(json.dumps(["cards"] + paths[-500:]))
-
-def inspect(path):
-    page = load(SITE + path)
-    for bit in re.findall(r"<img[^>]*>|<source[^>]*>|background-image[^;]*", page)[:30]:
-        print("PIC", bit[:300])
-    for bit in re.findall(r"<p[ >].{40,}?</p>", page, re.S)[:5]:
-        print("TEXT", bit[:300])
+    paths = [p for p in seen if p.startswith("/")]
+    SEEN.write_text(json.dumps([SAMPLE] + paths[-500:]))
 
 found = list(dict.fromkeys(ARTICLE.findall(load(SITE + "/news/"))))
 print(f"Found {len(found)} article links")
 if not found:
     raise SystemExit("No articles found")
-inspect(found[0])
 
 if not SEEN.exists():
     send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
     save(found)
 else:
     seen = json.loads(SEEN.read_text())
-    if "cards" not in seen:
+    if SAMPLE not in seen:
         post(found[0])
-        seen += ["cards", found[0]]
+        seen += [SAMPLE, found[0]]
         save(seen)
     for path in reversed([p for p in found if p not in seen]):
         post(path)
