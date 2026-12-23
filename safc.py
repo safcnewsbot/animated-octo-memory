@@ -44,8 +44,8 @@ def post(path):
         words = title.lower()
         emoji = next((e for w, e in LABELS if w in words), "🔴⚪")
         card = {"title": f"{emoji} {title}"[:256], "url": url, "color": 0xEB172B}
-        summary = meta.data.get("og:description")
-        if summary:
+        summary = meta.data.get("og:description", "")
+        if summary and not summary.startswith("The Official website"):
             card["description"] = summary[:200]
         image = meta.data.get("og:image")
         if image:
@@ -59,15 +59,18 @@ def save(seen):
     paths = [p for p in seen if p != "cards"]
     SEEN.write_text(json.dumps(["cards"] + paths[-500:]))
 
+def inspect(path):
+    page = load(SITE + path)
+    for bit in re.findall(r"<img[^>]*>|<source[^>]*>|background-image[^;]*", page)[:30]:
+        print("PIC", bit[:300])
+    for bit in re.findall(r"<p[ >].{40,}?</p>", page, re.S)[:5]:
+        print("TEXT", bit[:300])
+
 found = list(dict.fromkeys(ARTICLE.findall(load(SITE + "/news/"))))
 print(f"Found {len(found)} article links")
 if not found:
     raise SystemExit("No articles found")
-    page = load(SITE + found[0])
-for bit in re.findall(r"<img[^>]*>|<source[^>]*>|background-image[^;]*", page)[:30]:
-    print("PIC", bit[:300])
-for bit in re.findall(r"<p[ >].{40,}?</p>", page, re.S)[:5]:
-    print("TEXT", bit[:300])
+inspect(found[0])
 
 if not SEEN.exists():
     send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
