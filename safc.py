@@ -63,6 +63,11 @@ found = list(dict.fromkeys(ARTICLE.findall(load(SITE + "/news/"))))
 print(f"Found {len(found)} article links")
 if not found:
     raise SystemExit("No articles found")
+    page = load(SITE + found[0])
+for bit in re.findall(r"<img[^>]*>|<source[^>]*>|background-image[^;]*", page)[:30]:
+    print("PIC", bit[:300])
+for bit in re.findall(r"<p[ >].{40,}?</p>", page, re.S)[:5]:
+    print("TEXT", bit[:300])
 
 if not SEEN.exists():
     send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
