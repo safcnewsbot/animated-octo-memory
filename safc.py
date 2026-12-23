@@ -6,7 +6,7 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
-SAMPLE = "sample-3"
+SAMPLE = "sample-4"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 LABELS = [("ticket", "🎟️"), ("injur", "🩹"), ("fitness", "🩹"), ("team news", "📋"), ("rescheduled", "📅")]
@@ -47,10 +47,21 @@ def picture(page, title):
     links = []
     for image in page.images:
         if tidy(image.get("alt") or "") == tidy(title):
-            source = image.get("srcset") or image.get("src") or ""
+            source = f'{image.get("srcset") or ""} {image.get("src") or ""}'
             links += re.findall(r"https://\S+?\.(?:webp|png|jpe?g|gif)", source)
     wide = [link for link in links if "1200x675" in link]
     return (wide or links or [None])[0]
+
+def download(link):
+    try:
+        req = urllib.request.Request(link, headers={"User-Agent": AGENT, "Referer": SITE + "/"})
+        with urllib.request.urlopen(req, timeout=30) as reply:
+            data = reply.read()
+        print(f"Picture downloaded: {len(data)} bytes")
+        return "picture." + link.rsplit(".", 1)[1], data
+    except Exception as error:
+        print(f"Picture download failed: {error}")
+        return None
 
 def first_line(html):
     start = html.find("<h1")
@@ -62,11 +73,20 @@ def first_line(html):
             return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
     return None
 
-def send(payload):
+def send(payload, file=None):
     payload["username"] = "SAFC News"
-    headers = {"User-Agent": "safc-news-alerts", "Content-Type": "application/json"}
-    req = urllib.request.Request(WEBHOOK, json.dumps(payload).encode(), headers)
-    urllib.request.urlopen(req, timeout=30).close()
+    body = json.dumps(payload).encode()
+    kind = "application/json"
+    if file:
+        name, data = file
+        edge = "safcnewsboundary"
+        start = f'--{edge}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n'
+        middle = f'\r\n--{edge}\r\nContent-Disposition: form-data; name="files[0]"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+        body = start.encode() + body + middle.encode() + data + f"\r\n--{edge}--\r\n".encode()
+        kind = f"multipart/form-data; boundary={edge}"
+    headers = {"User-Agent": "safc-news-alerts", "Content-Type": kind}
+    req = urllib.request.Request(WEBHOOK, body, headers)
+    urllib.request.urlopen(req, timeout=60).close()
     time.sleep(2)
 
 def post(path):
@@ -81,10 +101,12 @@ def post(path):
         summary = first_line(html)
         if summary:
             card["description"] = summary
-        image = picture(page, title)
-        if image:
-            card["image"] = {"url": image}
-        send({"embeds": [card]})
+        link = picture(page, title)
+        print(f"Picture link: {link}")
+        file = download(link) if link else None
+        if file:
+            card["image"] = {"url": "attachment://" + file[0]}
+        send({"embeds": [card]}, file)
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
