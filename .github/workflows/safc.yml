@@ -1,0 +1,24 @@
+name: SAFC news
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: safc-news
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 safc.py
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      - name: Remember what has been sent
+        if: always()
+        run: |
+          [ -f seen.json ] || exit 0
+          git config user.name "safc-bot"
+          git config user.email "safc-bot@users.noreply.github.com"
+          git add seen.json
+          git diff --cached --quiet || (git commit -m "Update seen articles" && git push)
