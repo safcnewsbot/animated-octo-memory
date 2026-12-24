@@ -6,7 +6,6 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
-SAMPLE = "sample-7"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 # words to look for, emoji, tag shown before the headline
@@ -19,8 +18,12 @@ LABELS = [
 ]
 # used when nothing above matches
 OTHER = ("🔴⚪", "NEWS")
-# category pages whose articles are never posted
-SKIP_PAGES = ["/news/women-news"]
+# likely women's stories get this tag instead
+WOMEN_TAG = ("♀️", "WOMEN")
+WOMEN_WORDS = r"\bwomen|\blasses\b"
+WOMEN_PAGE = "/news/women-news"
+# featured stories at the top of every category page
+FEATURED = 4
 
 def load(url):
     return subprocess.run(
@@ -57,7 +60,10 @@ def headline(html, page, path):
     title = title.replace(" - Sunderland AFC", "").strip()
     return title or path.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
 
-def labelled(title):
+def labelled(path, title, summary):
+    if path in womens or re.search(WOMEN_WORDS, f"{title} {summary or ''}", re.I):
+        emoji, tag = WOMEN_TAG
+        return f"{emoji} {tag}: {title}"
     for words, emoji, tag in LABELS:
         if re.search(words, title, re.I):
             return f"{emoji} {tag}: {title}"
@@ -112,9 +118,6 @@ def send(payload, file=None):
 
 def post(path):
     url = SITE + path
-    if path in unwanted:
-        print(f"Skipped: {path}")
-        return
     try:
         html = load(url)
         page = Page()
@@ -129,40 +132,28 @@ def post(path):
         file = download(link) if link else None
         if file:
             card["image"] = {"url": "attachment://" + file[0]}
-        send({"content": labelled(title)[:2000], "embeds": [card]}, file)
+        send({"content": labelled(path, title, summary)[:2000], "embeds": [card]}, file)
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
 
 def save(seen):
     paths = [p for p in seen if p.startswith("/")]
-    SEEN.write_text(json.dumps([SAMPLE] + paths[-500:]))
+    SEEN.write_text(json.dumps(paths[-500:]))
 
 found = links_on("/news/")
 print(f"Found {len(found)} article links")
 if not found:
     raise SystemExit("No articles found")
 
-unwanted = set()
-for category in SKIP_PAGES:
-    links = links_on(category)
-    shared = sum(p in links for p in found)
-    print(f"{category}: {len(links)} links, {shared} also on the main news page")
-    # if it mostly matches the main page, the filter didn't load: ignore it
-    if shared <= len(found) * 0.7:
-        unwanted.update(links)
-
 if not SEEN.exists():
     send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
     save(found)
 else:
     seen = json.loads(SEEN.read_text())
-    if SAMPLE not in seen:
-        example = next((p for p in found if p not in unwanted), found[0])
-        post(example)
-        seen += [SAMPLE, example]
-        save(seen)
-    for path in reversed([p for p in found if p not in seen]):
+    new = [p for p in found if p not in seen]
+    womens = set(links_on(WOMEN_PAGE)[FEATURED:]) if new else set()
+    for path in reversed(new):
         post(path)
         seen.append(path)
         save(seen)
