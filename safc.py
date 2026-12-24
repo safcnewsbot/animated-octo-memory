@@ -6,10 +6,21 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
-SAMPLE = "sample-4"
+SAMPLE = "sample-6"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
-LABELS = [("ticket", "🎟️"), ("injur", "🩹"), ("fitness", "🩹"), ("team news", "📋"), ("rescheduled", "📅")]
+# words to look for, emoji, tag shown before the headline
+LABELS = [
+    (r"ticket", "🎟️", "TICKETS"),
+    (r"injur", "🤕", "INJURY"),
+    (r"fitness", "🤕", "FITNESS"),
+    (r"team[ -]news", "📋", "TEAM NEWS"),
+    (r"rescheduled|\bmoved\b|postponed|rearranged|new[ -]date", "📅", "NEW DATE"),
+]
+# used when nothing above matches
+OTHER = ("🔴⚪", "NEWS")
+# category pages whose articles are never posted
+SKIP_PAGES = ["/news/women-news"]
 
 def load(url):
     return subprocess.run(
@@ -17,6 +28,9 @@ def load(url):
          "--virtual-time-budget=20000", "--user-agent=" + AGENT,
          "--dump-dom", url],
         capture_output=True, text=True, timeout=120).stdout
+
+def links_on(page):
+    return list(dict.fromkeys(ARTICLE.findall(load(SITE + page))))
 
 def plain(fragment):
     return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
@@ -42,6 +56,13 @@ def headline(html, page, path):
     title = page.meta.get("og:title") or (plain(heading.group(1)) if heading else "")
     title = title.replace(" - Sunderland AFC", "").strip()
     return title or path.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
+
+def labelled(title):
+    for words, emoji, tag in LABELS:
+        if re.search(words, title, re.I):
+            return f"{emoji} {tag}: {title}"
+    emoji, tag = OTHER
+    return f"{emoji} {tag}: {title}"
 
 def picture(page, title):
     links = []
@@ -91,13 +112,15 @@ def send(payload, file=None):
 
 def post(path):
     url = SITE + path
+    if path in unwanted:
+        print(f"Skipped: {path}")
+        return
     try:
         html = load(url)
         page = Page()
         page.feed(html)
         title = headline(html, page, path)
-        emoji = next((e for w, e in LABELS if w in title.lower()), "🔴⚪")
-        card = {"title": f"{emoji} {title}"[:256], "url": url, "color": 0xEB172B}
+        card = {"title": labelled(title)[:256], "url": url, "color": 0xEB172B}
         summary = first_line(html)
         if summary:
             card["description"] = summary
@@ -115,10 +138,19 @@ def save(seen):
     paths = [p for p in seen if p.startswith("/")]
     SEEN.write_text(json.dumps([SAMPLE] + paths[-500:]))
 
-found = list(dict.fromkeys(ARTICLE.findall(load(SITE + "/news/"))))
+found = links_on("/news/")
 print(f"Found {len(found)} article links")
 if not found:
     raise SystemExit("No articles found")
+
+unwanted = set()
+for category in SKIP_PAGES:
+    links = links_on(category)
+    shared = sum(p in links for p in found)
+    print(f"{category}: {len(links)} links, {shared} also on the main news page")
+    # if it mostly matches the main page, the filter didn't load: ignore it
+    if shared <= len(found) * 0.7:
+        unwanted.update(links)
 
 if not SEEN.exists():
     send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
@@ -126,8 +158,9 @@ if not SEEN.exists():
 else:
     seen = json.loads(SEEN.read_text())
     if SAMPLE not in seen:
-        post(found[0])
-        seen += [SAMPLE, found[0]]
+        example = next((p for p in found if p not in unwanted), found[0])
+        post(example)
+        seen += [SAMPLE, example]
         save(seen)
     for path in reversed([p for p in found if p not in seen]):
         post(path)
