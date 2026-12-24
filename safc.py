@@ -1,15 +1,12 @@
+"""Posts new safc.com news articles to Discord."""
 import json, os, re, subprocess, time, urllib.request
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
-SITE = "https://www.safc.com"
-ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
-SEEN = Path("seen.json")
-SAMPLE = "sample-10"
-WEBHOOK = os.environ["DISCORD_WEBHOOK"]
-AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
-# words to look for, emoji, tag shown before the headline
+# ---------- settings you might want to change ----------
+
+# words to look for in the headline, emoji, tag
 LABELS = [
     (r"ticket", "🎟️", "TICKETS"),
     (r"injur", "🤕", "INJURY"),
@@ -17,16 +14,26 @@ LABELS = [
     (r"team[ -]news", "📋", "TEAM NEWS"),
     (r"rescheduled|\bmoved\b|postponed|rearranged|new[ -]date", "📅", "NEW DATE"),
 ]
-# used when nothing above matches
-OTHER = ("🔴⚪", "NEWS")
-# likely women's stories get this tag instead
-WOMEN_TAG = ("♀️", "WOMEN")
+OTHER = ("🔴⚪", "NEWS")          # when nothing above matches
+WOMEN_TAG = ("♀️", "WOMEN")       # likely women's stories
 WOMEN_WORDS = r"\bwomen|\blasses\b"
+BUTTON = "Read on safc.com"
+
+# ---------- fixed details ----------
+
+SITE = "https://www.safc.com"
+NEWS_PAGE = "/news/"
 WOMEN_PAGE = "/news/women-news"
-# featured stories at the top of every category page
-FEATURED = 4
+FEATURED = 4                      # stories at the top of every news tab
+ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
+SEEN = Path("seen.json")
+WEBHOOK = os.environ["DISCORD_WEBHOOK"]
+AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+
+# ---------- reading the website ----------
 
 def load(url):
+    """Open a page in Chrome and return it once it has filled in."""
     return subprocess.run(
         ["google-chrome", "--headless=new", "--disable-gpu",
          "--virtual-time-budget=20000", "--user-agent=" + AGENT,
@@ -39,14 +46,14 @@ def links_on(page):
 def plain(fragment):
     return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
-def tidy(text):
-    return " ".join(text.split()).casefold()
-
 class Page(HTMLParser):
-    def __init__(self):
+    """Collects the preview details and images from an article."""
+    def __init__(self, html):
         super().__init__()
         self.meta = {}
         self.images = []
+        self.feed(html)
+
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         key = a.get("property") or a.get("name")
@@ -59,109 +66,115 @@ def headline(html, page, path):
     heading = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)
     title = page.meta.get("og:title") or (plain(heading.group(1)) if heading else "")
     title = title.replace(" - Sunderland AFC", "").strip()
-    return title or path.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
+    return title or path.rstrip("/").split("/")[-1].replace("-", " ")
 
-def labelled(path, title, summary):
-    emoji, tag = OTHER
-    if path in womens or re.search(WOMEN_WORDS, f"{title} {summary or ''}", re.I):
-        emoji, tag = WOMEN_TAG
-    else:
-        for words, label_emoji, label_tag in LABELS:
-            if re.search(words, title, re.I):
-                emoji, tag = label_emoji, label_tag
-                break
-    return f"{emoji} {tag}: {title.upper()}"
+def first_line(html):
+    start = html.find("<h1")
+    if start < 0:
+        return ""
+    for para in re.findall(r"<p[ >].*?</p>", html[start:], re.S):
+        text = plain(para)
+        if len(text) > 60 and "cookie" not in text.lower():
+            return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
+    return ""
 
 def picture(page, title):
+    """Find the image labelled with the headline."""
+    wanted = " ".join(title.split()).casefold()
     links = []
     for image in page.images:
-        if tidy(image.get("alt") or "") == tidy(title):
+        if " ".join((image.get("alt") or "").split()).casefold() == wanted:
             source = f'{image.get("srcset") or ""} {image.get("src") or ""}'
             links += re.findall(r"https://\S+?\.(?:webp|png|jpe?g|gif)", source)
     wide = [link for link in links if "1200x675" in link]
     return (wide or links or [None])[0]
 
 def download(link):
+    if not link:
+        print("No picture found")
+        return None
     try:
         req = urllib.request.Request(link, headers={"User-Agent": AGENT, "Referer": SITE + "/"})
         with urllib.request.urlopen(req, timeout=30) as reply:
-            data = reply.read()
-        print(f"Picture downloaded: {len(data)} bytes")
-        return "picture." + link.rsplit(".", 1)[1], data
+            return "picture." + link.rsplit(".", 1)[1], reply.read()
     except Exception as error:
         print(f"Picture download failed: {error}")
         return None
 
-def first_line(html):
-    start = html.find("<h1")
-    if start < 0:
-        return None
-    for para in re.findall(r"<p[ >].*?</p>", html[start:], re.S):
-        text = plain(para)
-        if len(text) > 60 and "cookie" not in text.lower():
-            return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
-    return None
+# ---------- posting to Discord ----------
+
+def with_file(payload, file):
+    """Package a message and a picture into one upload."""
+    name, data = file
+    edge = "safcnewsboundary"
+    start = f'--{edge}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n'
+    middle = f'\r\n--{edge}\r\nContent-Disposition: form-data; name="files[0]"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    body = (start + json.dumps(payload) + middle).encode() + data + f"\r\n--{edge}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={edge}"
 
 def send(payload, file=None):
     payload["username"] = "SAFC News"
-    body = json.dumps(payload).encode()
-    kind = "application/json"
     if file:
-        name, data = file
-        edge = "safcnewsboundary"
-        start = f'--{edge}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n'
-        middle = f'\r\n--{edge}\r\nContent-Disposition: form-data; name="files[0]"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
-        body = start.encode() + body + middle.encode() + data + f"\r\n--{edge}--\r\n".encode()
-        kind = f"multipart/form-data; boundary={edge}"
-    address = WEBHOOK
-    if "components" in payload:
-        address += ("&" if "?" in address else "?") + "with_components=true"
+        body, kind = with_file(payload, file)
+    else:
+        body, kind = json.dumps(payload).encode(), "application/json"
     headers = {"User-Agent": "safc-news-alerts", "Content-Type": kind}
-    req = urllib.request.Request(address, body, headers)
+    req = urllib.request.Request(WEBHOOK + "?with_components=true", body, headers)
     urllib.request.urlopen(req, timeout=60).close()
     time.sleep(2)
 
-def post(path):
+def tag_for(title, is_women):
+    if is_women:
+        return WOMEN_TAG
+    for words, emoji, tag in LABELS:
+        if re.search(words, title, re.I):
+            return emoji, tag
+    return OTHER
+
+def post(path, women_links):
     url = SITE + path
     try:
         html = load(url)
-        page = Page()
-        page.feed(html)
+        page = Page(html)
         title = headline(html, page, path)
         summary = first_line(html)
-        message = labelled(path, title, summary)
-        if summary:
-            message += "\n\n" + summary
-        link = picture(page, title)
-        print(f"Picture link: {link}")
-        file = download(link) if link else None
-        button = {"type": 2, "style": 5, "label": "Read on safc.com", "url": url}
+        is_women = path in women_links or bool(
+            re.search(WOMEN_WORDS, f"{title} {summary}", re.I))
+        emoji, tag = tag_for(title, is_women)
+        message = f"{emoji} {tag}: {title.upper()}\n\n{summary}".strip()
+        button = {"type": 2, "style": 5, "label": BUTTON, "url": url}
         send({"content": message[:2000],
-              "components": [{"type": 1, "components": [button]}]}, file)
+              "components": [{"type": 1, "components": [button]}]},
+             download(picture(page, title)))
     except Exception as error:
-        print(f"Card failed for {path}: {error}")
+        print(f"Full post failed for {path}: {error}")
         send({"content": url})
+
+# ---------- the run itself ----------
 
 def save(seen):
     paths = [p for p in seen if p.startswith("/")]
-    SEEN.write_text(json.dumps([SAMPLE] + paths[-500:]))
+    SEEN.write_text(json.dumps(paths[-500:]))
 
-found = links_on("/news/")
-print(f"Found {len(found)} article links")
-if not found:
-    raise SystemExit("No articles found")
+def main():
+    found = links_on(NEWS_PAGE)
+    print(f"Found {len(found)} article links")
+    if not found:
+        raise SystemExit("No articles found")
 
-if not SEEN.exists():
-    send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
-    save(found)
-else:
+    if not SEEN.exists():
+        send({"content": f"SAFC news alerts are set up. Watching {len(found)} current articles."})
+        save(found)
+        return
+
     seen = json.loads(SEEN.read_text())
     new = [p for p in found if p not in seen]
-    if SAMPLE not in seen and not new:
-        new = [found[0]]
-    womens = set(links_on(WOMEN_PAGE)[FEATURED:]) if new else set()
+    if not new:
+        return
+    women_links = set(links_on(WOMEN_PAGE)[FEATURED:])
     for path in reversed(new):
-        post(path)
+        post(path, women_links)
         seen.append(path)
         save(seen)
-    save(seen)
+
+main()
