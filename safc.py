@@ -6,8 +6,10 @@ from pathlib import Path
 
 # ---------- settings you might want to change ----------
 
-# words to look for in the headline, emoji, tag
+# words to look for in the headline, emoji, tag (first match wins)
 LABELS = [
+    (r"^preview\b", "🔮", "PREVIEW"),
+    (r"^(match )?report\b", "📝", "REPORT"),
     (r"ticket", "🎟️", "TICKETS"),
     (r"injur", "🤕", "INJURY"),
     (r"fitness", "🤕", "FITNESS"),
@@ -131,6 +133,11 @@ def tag_for(title, is_women):
             return emoji, tag
     return OTHER
 
+def without_repeat(title, tag):
+    """Drop a leading 'Preview:' or similar when the tag already says it."""
+    start = rf"^(match )?{re.escape(tag)}\s*[:|–—-]\s*"
+    return re.sub(start, "", title, flags=re.I) or title
+
 def post(path, women_links):
     url = SITE + path
     try:
@@ -141,7 +148,8 @@ def post(path, women_links):
         is_women = path in women_links or bool(
             re.search(WOMEN_WORDS, f"{title} {summary}", re.I))
         emoji, tag = tag_for(title, is_women)
-        message = f"{emoji} {tag}: {title.upper()}\n\n{summary}".strip()
+        shown = without_repeat(title, tag).upper()
+        message = f"{emoji} {tag}: {shown}\n\n{summary}".strip()
         button = {"type": 2, "style": 5, "label": BUTTON, "url": url}
         send({"content": message[:2000],
               "components": [{"type": 1, "components": [button]}]},
