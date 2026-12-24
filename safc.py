@@ -6,6 +6,7 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
+SAMPLE = "sample-9"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 # words to look for, emoji, tag shown before the headline
@@ -61,14 +62,16 @@ def headline(html, page, path):
     return title or path.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
 
 def labelled(path, title, summary):
+    emoji, tag = OTHER
     if path in womens or re.search(WOMEN_WORDS, f"{title} {summary or ''}", re.I):
         emoji, tag = WOMEN_TAG
-        return f"{emoji} {tag}: {title}"
-    for words, emoji, tag in LABELS:
-        if re.search(words, title, re.I):
-            return f"{emoji} {tag}: {title}"
-    emoji, tag = OTHER
-    return f"{emoji} {tag}: {title}"
+    else:
+        for words, label_emoji, label_tag in LABELS:
+            if re.search(words, title, re.I):
+                emoji, tag = label_emoji, label_tag
+                break
+    text = f"{emoji} {tag}: {title.upper()}"
+    return text.replace("[", "(").replace("]", ")")
 
 def picture(page, title):
     links = []
@@ -123,7 +126,7 @@ def post(path):
         page = Page()
         page.feed(html)
         title = headline(html, page, path)
-        card = {"title": "Read on safc.com", "url": url, "color": 0xEB172B}
+        card = {"color": 0xEB172B}
         summary = first_line(html)
         if summary:
             card["description"] = summary
@@ -132,14 +135,17 @@ def post(path):
         file = download(link) if link else None
         if file:
             card["image"] = {"url": "attachment://" + file[0]}
-        send({"content": labelled(path, title, summary)[:2000], "embeds": [card]}, file)
+        if not summary and not file:
+            card["description"] = url
+        message = f"**[{labelled(path, title, summary)}](<{url}>)**"
+        send({"content": message[:2000], "embeds": [card]}, file)
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
 
 def save(seen):
     paths = [p for p in seen if p.startswith("/")]
-    SEEN.write_text(json.dumps(paths[-500:]))
+    SEEN.write_text(json.dumps([SAMPLE] + paths[-500:]))
 
 found = links_on("/news/")
 print(f"Found {len(found)} article links")
@@ -152,8 +158,11 @@ if not SEEN.exists():
 else:
     seen = json.loads(SEEN.read_text())
     new = [p for p in found if p not in seen]
+    if SAMPLE not in seen and not new:
+        new = [found[0]]
     womens = set(links_on(WOMEN_PAGE)[FEATURED:]) if new else set()
     for path in reversed(new):
         post(path)
         seen.append(path)
         save(seen)
+    save(seen)
