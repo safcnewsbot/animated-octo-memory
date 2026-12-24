@@ -6,7 +6,7 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
-SAMPLE = "sample-9"
+SAMPLE = "sample-10"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 # words to look for, emoji, tag shown before the headline
@@ -70,8 +70,7 @@ def labelled(path, title, summary):
             if re.search(words, title, re.I):
                 emoji, tag = label_emoji, label_tag
                 break
-    text = f"{emoji} {tag}: {title.upper()}"
-    return text.replace("[", "(").replace("]", ")")
+    return f"{emoji} {tag}: {title.upper()}"
 
 def picture(page, title):
     links = []
@@ -114,8 +113,11 @@ def send(payload, file=None):
         middle = f'\r\n--{edge}\r\nContent-Disposition: form-data; name="files[0]"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
         body = start.encode() + body + middle.encode() + data + f"\r\n--{edge}--\r\n".encode()
         kind = f"multipart/form-data; boundary={edge}"
+    address = WEBHOOK
+    if "components" in payload:
+        address += ("&" if "?" in address else "?") + "with_components=true"
     headers = {"User-Agent": "safc-news-alerts", "Content-Type": kind}
-    req = urllib.request.Request(WEBHOOK, body, headers)
+    req = urllib.request.Request(address, body, headers)
     urllib.request.urlopen(req, timeout=60).close()
     time.sleep(2)
 
@@ -126,19 +128,16 @@ def post(path):
         page = Page()
         page.feed(html)
         title = headline(html, page, path)
-        card = {"color": 0xEB172B}
         summary = first_line(html)
+        message = labelled(path, title, summary)
         if summary:
-            card["description"] = summary
+            message += "\n\n" + summary
         link = picture(page, title)
         print(f"Picture link: {link}")
         file = download(link) if link else None
-        if file:
-            card["image"] = {"url": "attachment://" + file[0]}
-        if not summary and not file:
-            card["description"] = url
-        message = f"**[{labelled(path, title, summary)}](<{url}>)**"
-        send({"content": message[:2000], "embeds": [card]}, file)
+        button = {"type": 2, "style": 5, "label": "Read on safc.com", "url": url}
+        send({"content": message[:2000],
+              "components": [{"type": 1, "components": [button]}]}, file)
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
