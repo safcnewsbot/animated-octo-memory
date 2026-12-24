@@ -6,7 +6,7 @@ from pathlib import Path
 SITE = "https://www.safc.com"
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
 SEEN = Path("seen.json")
-SAMPLE = "sample-6"
+SAMPLE = "sample-7"
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 # words to look for, emoji, tag shown before the headline
@@ -120,7 +120,7 @@ def post(path):
         page = Page()
         page.feed(html)
         title = headline(html, page, path)
-        card = {"title": labelled(title)[:256], "url": url, "color": 0xEB172B}
+        card = {"title": "Read on safc.com", "url": url, "color": 0xEB172B}
         summary = first_line(html)
         if summary:
             card["description"] = summary
@@ -129,7 +129,7 @@ def post(path):
         file = download(link) if link else None
         if file:
             card["image"] = {"url": "attachment://" + file[0]}
-        send({"embeds": [card]}, file)
+        send({"content": labelled(title)[:2000], "embeds": [card]}, file)
     except Exception as error:
         print(f"Card failed for {path}: {error}")
         send({"content": url})
