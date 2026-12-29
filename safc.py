@@ -10,10 +10,10 @@ from pathlib import Path
 LABELS = [
     (r"^preview\b", "🔮", "PREVIEW"),
     (r"^(match )?report\b", "📝", "REPORT"),
-    (r"ticket", "🎟️", "TICKETS"),
+    (r"ticket|payment", "🎟️", "TICKETS"),
     (r"injur", "🤕", "INJURY"),
     (r"fitness", "🤕", "FITNESS"),
-    (r"team[ -]news", "📋", "TEAM NEWS"),
+    (r"team\W+news", "📋", "TEAM NEWS"),
     (r"rescheduled|\bmoved\b|postponed|rearranged|new[ -]date", "📅", "NEW DATE"),
 ]
 OTHER = ("🔴⚪", "NEWS")          # when nothing above matches
@@ -128,15 +128,19 @@ def send(payload, file=None):
 def tag_for(title, is_women):
     if is_women:
         return WOMEN_TAG
+    start = re.sub(r"^\W+", "", title)
     for words, emoji, tag in LABELS:
-        if re.search(words, title, re.I):
+        if re.search(words, start, re.I):
             return emoji, tag
     return OTHER
 
 def without_repeat(title, tag):
-    """Drop a leading 'Preview:' or similar when the tag already says it."""
-    start = rf"^(match )?{re.escape(tag)}\s*[:|–—-]\s*"
-    return re.sub(start, "", title, flags=re.I) or title
+    """Drop a leading 'Team News' or similar when the tag already says it."""
+    words = r"\W+".join(map(re.escape, tag.split()))
+    # needs punctuation or odd spacing after it, so 'Tickets on sale' stays whole
+    start = rf"""^\W*(match )?{words}(?! \w)[^\w'"‘“]+"""
+    shorter = re.sub(start, "", title, flags=re.I) or title
+    return " ".join(shorter.split())
 
 def post(path, women_links):
     url = SITE + path
