@@ -13,7 +13,8 @@ LABELS = [
     (r"ticket|payment", "🎟️", "TICKETS"),
     (r"injur", "🤕", "INJURY"),
     (r"fitness", "🤕", "FITNESS"),
-    (r"team\W+news", "📋", "TEAM NEWS"),
+    (r"team\W+news|\bmakes\b.*\bchanges?\b|\bunchanged\b|starting (xi|line[- ]?up)\b",
+     "📋", "TEAM NEWS"),
     (r"rescheduled|\bmoved\b|postponed|rearranged|new[ -]date", "📅", "NEW DATE"),
 ]
 OTHER = ("🔴⚪", "NEWS")          # when nothing above matches
@@ -80,6 +81,10 @@ def first_line(html):
             return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
     return ""
 
+def is_missing(title, summary):
+    """True for the site's 'page not found' screen."""
+    return title == "404" or summary.startswith("Sorry, it looks like the page")
+
 def picture(page, title):
     """Find the image labelled with the headline."""
     wanted = " ".join(title.split()).casefold()
@@ -143,12 +148,16 @@ def without_repeat(title, tag):
     return " ".join(shorter.split())
 
 def post(path, women_links):
+    """Post one article. Returns False if it should be tried again later."""
     url = SITE + path
     try:
         html = load(url)
         page = Page(html)
         title = headline(html, page, path)
         summary = first_line(html)
+        if is_missing(title, summary):
+            print(f"Page not found, will retry: {path}")
+            return False
         is_women = path in women_links or bool(
             re.search(WOMEN_WORDS, f"{title} {summary}", re.I))
         emoji, tag = tag_for(title, is_women)
@@ -161,6 +170,7 @@ def post(path, women_links):
     except Exception as error:
         print(f"Full post failed for {path}: {error}")
         send({"content": url})
+    return True
 
 # ---------- the run itself ----------
 
@@ -185,8 +195,8 @@ def main():
         return
     women_links = set(links_on(WOMEN_PAGE)[FEATURED:])
     for path in reversed(new):
-        post(path, women_links)
-        seen.append(path)
-        save(seen)
+        if post(path, women_links):
+            seen.append(path)
+            save(seen)
 
 main()
