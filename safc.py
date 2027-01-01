@@ -20,8 +20,8 @@ LABELS = [
 ]
 REACTION_TAG = ("🎙️", "REACTION")  # 'Name: what they said'
 OTHER = ("🔴⚪", "NEWS")          # when nothing above matches
-WOMEN_TAG = ("♀️", "WOMEN")       # likely women's stories
-WOMEN_WORDS = r"\bwomen|\blasses\b"
+WOMEN_TAG = ("♀️", "WOMEN")       # women's stories
+WOMEN_WORDS = r"\bwomen|\blasses\b"  # only used if an article has no Men/Women label
 BUTTON = "Read on safc.com"
 
 # ---------- fixed details ----------
@@ -31,6 +31,10 @@ NEWS_PAGE = "/news/"
 WOMEN_PAGE = "/news/women-news"
 FEATURED = 4                      # stories at the top of every news tab
 ARTICLE = re.compile(r"/news/20\d\d/[a-z]+/\d{1,2}/[A-Za-z0-9_%-]+")
+# the site's own label, such as 'Men | 9 hours ago'
+SECTION = re.compile(
+    r"\b(Men|Women)\b\s*[|•·]?\s*(?:\d+|an?)\s+(?:second|minute|hour|day|week|month|year)s?\s+ago",
+    re.I)
 SEEN = Path("seen.json")
 WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
@@ -82,6 +86,21 @@ def first_line(html):
         if len(text) > 60 and "cookie" not in text.lower():
             return text if len(text) <= 200 else text[:200].rsplit(" ", 1)[0] + "…"
     return ""
+
+def section(html):
+    """Return 'Men' or 'Women' from the label nearest the headline, or None."""
+    html = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S)
+    heading = re.search(r"<h1[^>]*>.*?</h1>", html, re.S)
+    if not heading:
+        return None
+    before = plain(html[max(0, heading.start() - 3000):heading.start()])
+    after = plain(html[heading.end():heading.end() + 3000])
+    found = [(len(before) - m.end(), m.group(1)) for m in SECTION.finditer(before)]
+    found += [(m.start(), m.group(1)) for m in SECTION.finditer(after)]
+    if not found:
+        print(f"Text after headline: {after[:200]}")
+        return None
+    return min(found)[1].title()
 
 def is_missing(title, summary):
     """True for the site's 'page not found' screen."""
@@ -176,8 +195,12 @@ def post(path, women_links):
         if is_missing(title, summary):
             print(f"Page not found, will retry: {path}")
             return False
-        is_women = path in women_links or bool(
-            re.search(WOMEN_WORDS, f"{title} {summary}", re.I))
+        label = section(html)
+        print(f"Label for {path}: {label or 'not found'}")
+        if label:
+            is_women = label == "Women"
+        else:
+            is_women = path in women_links or bool(re.search(WOMEN_WORDS, title, re.I))
         emoji, tag = tag_for(title, summary, is_women)
         shown = without_repeat(title, tag).upper()
         message = f"{emoji} {tag}: {shown}\n\n{summary}".strip()
