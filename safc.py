@@ -8,6 +8,7 @@ from pathlib import Path
 
 # words to look for in the headline, emoji, tag (first match wins)
 LABELS = [
+    (r"^red (&|and) white\b", "📖", "PROGRAMME"),
     (r"^preview\b", "🔮", "PREVIEW"),
     (r"^(match )?report\b", "📝", "REPORT"),
     (r"live coverage|(how|where) to watch", "📺", "COVERAGE"),
